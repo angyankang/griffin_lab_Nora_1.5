@@ -1,0 +1,30 @@
+Initializing VLAWithExpert with VLM backbone: Qwen/Qwen3-VL-4B-Instruct...
+Loading checkpoint shards: 100%|█████████████████████████████████████████████████████████████████████████████████████████████████████████████████████| 2/2 [00:20<00:00, 10.31s/it]
+Loading expert model...
+The image processor of type `Qwen2VLImageProcessor` is now loaded as a fast processor by default, even if the model checkpoint was saved with a slow processor. This is a breaking change and may produce slightly different outputs. To continue using the slow processor, instantiate this class with `use_fast=False`. Note that this behavior will be extended to all models in a future release.
+The new embeddings will be initialized from a multivariate normal distribution that has old embeddings' mean and covariance. As described in this article: https://nlp.stanford.edu/~johnhew/vocab-expansion.html. To disable this, use `mean_resizing=False`
+*** Loading normalization stats from HF Hub ***
+WARNING:root:'torchcodec' is not available in your platform, falling back to 'pyav' as a default decoder
+WARNING:root:'torchcodec' is not available in your platform, falling back to 'pyav' as a default decoder
+WARNING:root:'torchcodec' is not available in your platform, falling back to 'pyav' as a default decoder
+WARNING:root:'torchcodec' is not available in your platform, falling back to 'pyav' as a default decoder
+WARNING:root:'torchcodec' is not available in your platform, falling back to 'pyav' as a default decoder
+WARNING:root:'torchcodec' is not available in your platform, falling back to 'pyav' as a default decoder
+WARNING:root:'torchcodec' is not available in your platform, falling back to 'pyav' as a default decoder
+WARNING:root:'torchcodec' is not available in your platform, falling back to 'pyav' as a default decoder
+WARNING:root:'torchcodec' is not available in your platform, falling back to 'pyav' as a default decoder
+WARNING:root:'torchcodec' is not available in your platform, falling back to 'pyav' as a default decoder
+WARNING:root:keys set() of task_355 were disabled as they are not contained in all the other datasets.
+WARNING:root:keys set() of task_357 were disabled as they are not contained in all the other datasets.
+WARNING:root:keys set() of task_362 were disabled as they are not contained in all the other datasets.
+WARNING:root:keys set() of task_384 were disabled as they are not contained in all the other datasets.
+WARNING:root:keys set() of task_390 were disabled as they are not contained in all the other datasets.
+WARNING:root:keys set() of task_392 were disabled as they are not contained in all the other datasets.
+WARNING:root:keys set() of task_422 were disabled as they are not contained in all the other datasets.
+WARNING:root:keys set() of task_429 were disabled as they are not contained in all the other datasets.
+WARNING:root:keys set() of task_440 were disabled as they are not contained in all the other datasets.
+WARNING:root:keys set() of task_446 were disabled as they are not contained in all the other datasets.
+  0%|                                                                                                                                                    | 0/10000 [00:00<?, ?it/s]C:\Users\yankang.ang\Anaconda\Lib\site-packages\torch\utils\data\dataloader.py:665: UserWarning: 'pin_memory' argument is set as true but no accelerator is found, then device pinned memory won't be used.
+  warnings.warn(warn_msg)
+C:\Users\yankang.ang\Anaconda\Lib\site-packages\torchvision\io\_video_deprecation_warning.py:5: UserWarning: The video decoding and encoding capabilities of torchvision are deprecated from version 0.22 and will be removed in version 0.24. We recommend that you migrate to TorchCodec, where we'll consolidate the future decoding/encoding capabilities of PyTorch: https://github.com/pytorch/torchcodec
+  warnings.warn(

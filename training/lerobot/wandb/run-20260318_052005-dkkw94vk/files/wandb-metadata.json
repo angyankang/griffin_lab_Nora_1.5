@@ -1,0 +1,36 @@
+{
+  "os": "Windows-11-10.0.26200-SP0",
+  "python": "CPython 3.13.9",
+  "startedAt": "2026-03-17T21:20:05.111364Z",
+  "program": "C:\\Users\\yankang.ang\\Documents\\GitHub\\nora-1.5_griffin\\training\\lerobot\\train_lerobot.py",
+  "codePath": "train_lerobot.py",
+  "codePathLocal": "train_lerobot.py",
+  "email": "1812878273@qq.com",
+  "root": "C:\\Users\\yankang.ang\\Documents\\GitHub\\nora-1.5_griffin\\training\\lerobot",
+  "host": "LIONS-LT287",
+  "executable": "C:\\Users\\yankang.ang\\Anaconda\\python.exe",
+  "cpu_count": 16,
+  "cpu_count_logical": 24,
+  "gpu": "NVIDIA GeForce RTX 5060 Laptop GPU",
+  "gpu_count": 1,
+  "disk": {
+    "/": {
+      "total": "512116125696",
+      "used": "360664645632"
+    }
+  },
+  "memory": {
+    "total": "16869351424"
+  },
+  "gpu_nvidia": [
+    {
+      "name": "NVIDIA GeForce RTX 5060 Laptop GPU",
+      "memoryTotal": "8546942976",
+      "cudaCores": 3328,
+      "architecture": "Blackwell",
+      "uuid": "GPU-bc1f9745-130a-c511-530c-4191a3525c04"
+    }
+  ],
+  "cudaVersion": "12.8",
+  "writerId": "bzedzb2v48se8vtc3erjlmz6uaosi1hc"
+}
