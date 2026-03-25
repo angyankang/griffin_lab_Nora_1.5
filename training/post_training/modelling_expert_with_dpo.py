@@ -3,9 +3,11 @@ import torch.nn.functional as F  # noqa: N812
 import torch
 from typing import Optional, Callable, Dict, Any, Union, Type, TypeVar
 from torch import nn
-from transformers.models.qwen2_5_vl.modeling_qwen2_5_vl import Qwen2_5_VLAttention,eager_attention_forward
-from transformers.models.qwen2_5_vl.configuration_qwen2_5_vl import Qwen2_5_VLTextConfig
-from transformers import Qwen2_5_VLTextModel,Qwen2_5_VLForConditionalGeneration
+
+# --- 1. Qwen3 Imports ---
+from transformers.models.qwen3_vl.modeling_qwen3_vl import Qwen3VLTextAttention, eager_attention_forward
+from transformers.models.qwen3_vl.configuration_qwen3_vl import Qwen3VLTextConfig
+from transformers import Qwen3VLTextModel, Qwen3VLForConditionalGeneration
 from transformers.cache_utils import Cache
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from transformers.modeling_flash_attention_utils import FlashAttentionKwargs
@@ -31,24 +33,16 @@ import PIL.Image as Image
 T = TypeVar("T", bound="VLAWithExpert")
 
 def resize_image(image1):
-    #np.asarray
-    #image1 = tf.cast(image1*255, dtype=tf.uint8)
-    #image1 = image1.transpose(1,2,0)
     image1 = np.asarray(image1)
-    image1 = dl.transforms.resize_image(image1, size=(224,224))
-
+    image1 = dl.transforms.resize_image(image1, size=(224, 224))
     image1 = Image.fromarray(image1.numpy())
     return image1
-
-
 
 def get_intermediate_size(hidden_dim, ffn_dim_multiplier=4, multiple_of=256):
     hidden_dim = int(2 * hidden_dim / 3)
     hidden_dim = int(ffn_dim_multiplier * hidden_dim)
     hidden_dim = multiple_of * ((hidden_dim + multiple_of - 1) // multiple_of)
     return hidden_dim
-
-
 
 def create_sinusoidal_pos_embedding(
     time: torch.tensor, dimension: int, min_period: float, max_period: float, device="cpu"
@@ -85,8 +79,8 @@ def apply_rope(x, positions, max_wavelength=10_000):
 
     radians = radians[..., None, :]
 
-    sin = torch.sin(radians)  # .to(dtype=dtype)
-    cos = torch.cos(radians)  # .to(dtype=dtype)
+    sin = torch.sin(radians)  
+    cos = torch.cos(radians)  
 
     x1, x2 = x.split(d_half, dim=-1)
     res = torch.empty_like(x)
@@ -96,25 +90,9 @@ def apply_rope(x, positions, max_wavelength=10_000):
     return res.to(dtype)
 
 def make_att_2d_masks(pad_masks, att_masks):
-    """Copied from big_vision. 
-
+    """
     Tokens can attend to valid inputs tokens which have a cumulative mask_ar
-    smaller or equal to theirs. This way `mask_ar` int[B, N] can be used to
-    setup several types of attention, for example:
-
-      [[1 1 1 1 1 1]]: pure causal attention.
-
-      [[0 0 0 1 1 1]]: prefix-lm attention. The first 3 tokens can attend between
-          themselves and the last 3 tokens have a causal attention. The first
-          entry could also be a 1 without changing behaviour.
-
-      [[1 0 1 0 1 0 0 1 0 0]]: causal attention between 4 blocks. Tokens of a
-          block can attend all previous blocks and all tokens on the same block.
-
-    Args:
-      input_mask: bool[B, N] true if its part of the input, false if padding.
-      mask_ar: int32[B, N] mask that's 1 where previous tokens cannot depend on
-        it and 0 where it shares the same attention mask as the previous token.
+    smaller or equal to theirs. 
     """
     if att_masks.ndim != 2:
         raise ValueError(att_masks.ndim)
@@ -127,14 +105,14 @@ def make_att_2d_masks(pad_masks, att_masks):
     att_2d_masks = att_2d_masks & pad_2d_masks
     return att_2d_masks
 
-class Qwen2_5_VLMoTAttention(Qwen2_5_VLAttention):
+# --- 2. Custom Qwen3 Attention for the Action Expert ---
+class Qwen3VLMoTAttention(Qwen3VLTextAttention):
     """
-    Modifed Qwen2_5VLAttention to allow expert to attend to vlm's KV values
+    Modified Qwen3VLTextAttention to allow the action expert to attend to the VLM's KV cache.
     """
 
-    def __init__(self, config: Qwen2_5_VLTextConfig, layer_idx: Optional[int] = None):
-        super().__init__(config,layer_idx)
-        
+    def __init__(self, config: Qwen3VLTextConfig, layer_idx: Optional[int] = None):
+        super().__init__(config, layer_idx)
 
     def forward(
         self,
@@ -145,7 +123,7 @@ class Qwen2_5_VLMoTAttention(Qwen2_5_VLAttention):
         output_attentions: bool = False,
         use_cache: bool = False,
         cache_position: Optional[torch.LongTensor] = None,
-        position_embeddings: Optional[tuple[torch.Tensor, torch.Tensor]] = None,  # necessary, but kept here for BC
+        position_embeddings: Optional[tuple[torch.Tensor, torch.Tensor]] = None, 
         fill_kv_cache=True,
         **kwargs: Unpack[FlashAttentionKwargs],
     ) -> tuple[torch.Tensor, Optional[torch.Tensor], Optional[tuple[torch.Tensor]]]:
@@ -160,52 +138,30 @@ class Qwen2_5_VLMoTAttention(Qwen2_5_VLAttention):
         key_states = key_states.view(bsz, q_len, -1, self.head_dim).transpose(1, 2)
         value_states = value_states.view(bsz, q_len, -1, self.head_dim).transpose(1, 2)
 
-        
-        #cos, sin = position_embeddings
-
-       # Switch to normal rope instead
-        #query_states, key_states = apply_multimodal_rotary_pos_emb(
-        #    query_states, key_states, cos, sin, self.rope_scaling["mrope_section"]
-        #)
-       
+        # Apply normal RoPE instead of Multimodal RoPE for the Action Expert
         query_states = rearrange(query_states, 'b h s d -> b s h d')
-        query_states = apply_rope(query_states,position_ids)
+        query_states = apply_rope(query_states, position_ids)
         query_states = rearrange(query_states, 'b s h d -> b h s d')
 
         key_states = rearrange(key_states, 'b h s d -> b s h d')
-        key_states = apply_rope(key_states,position_ids)
+        key_states = apply_rope(key_states, position_ids)
         key_states = rearrange(key_states, 'b s h d -> b h s d')
         
-        
         if use_cache:
-                ## Concat VLM KV values with action expert KV states
-                past_key_state = past_key_value[self.layer_idx][0]
-                past_value_state = past_key_value[self.layer_idx][1]
-                
-                key_states = torch.cat([past_key_state, key_states], dim=2)
-               # print(key_states.dtype)
-                value_states = torch.cat(
-                    [past_value_state, value_states], dim=2
-                )
-                key_states = key_states.to(dtype=query_states.dtype)
-                value_states = value_states.to(dtype=query_states.dtype)
-                
-        
-        
-            #cache_kwargs = {"sin": sin, "cos": cos, "cache_position": cache_position}  # Specific to RoPE models
-           # key_states, value_states = past_key_value.update(key_states, value_states, self.layer_idx, cache_kwargs)
+            # Concatenate VLM KV values with the action expert KV states
+            past_key_state = past_key_value[self.layer_idx][0]
+            past_value_state = past_key_value[self.layer_idx][1]
+            
+            key_states = torch.cat([past_key_state, key_states], dim=2)
+            value_states = torch.cat([past_value_state, value_states], dim=2)
+            key_states = key_states.to(dtype=query_states.dtype)
+            value_states = value_states.to(dtype=query_states.dtype)
 
         attention_interface: Callable = eager_attention_forward
         if self.config._attn_implementation != "eager":
             attention_interface = ALL_ATTENTION_FUNCTIONS[self.config._attn_implementation]
-        #print("New query shape",query_states.shape)
-        
-        
-        #attention_mask = torch.ones()
-        ## I need to check if is_casual is default to True here. Is casual will automatically create an attention mask and I do not want that to happen.
-        ## I need to use the modified attention mask such that the action expert doesnt attent to vlm's fast token representation.
-        
-       
+
+        # Use the modified attention mask such that the action expert doesn't attend to the VLM's fast token representations.
         attn_output, attn_weights = attention_interface(
             self,
             query_states,  
@@ -223,14 +179,10 @@ class Qwen2_5_VLMoTAttention(Qwen2_5_VLAttention):
         attn_output = self.o_proj(attn_output)
         return attn_output, attn_weights
 
-class Qwen2_5_VLAExpert(Qwen2_5_VLTextModel):
+class Qwen3VLAExpert(Qwen3VLTextModel):
 
-
-
-    def __init__(self,config):
+    def __init__(self, config):
         super().__init__(config)
-
-        
 
     def forward(self,
         expert_attention_mask: Optional[torch.Tensor] = None,
@@ -243,6 +195,7 @@ class Qwen2_5_VLAExpert(Qwen2_5_VLTextModel):
         output_hidden_states: Optional[bool] = None,
         return_dict: Optional[bool] = None,
         **kwargs: Unpack[FlashAttentionKwargs],):
+        
         output_attentions = output_attentions if output_attentions is not None else self.config.output_attentions
         output_hidden_states = (
             output_hidden_states if output_hidden_states is not None else self.config.output_hidden_states
@@ -250,7 +203,6 @@ class Qwen2_5_VLAExpert(Qwen2_5_VLTextModel):
         use_cache = use_cache if use_cache is not None else self.config.use_cache
 
         return_dict = return_dict if return_dict is not None else self.config.use_return_dict
-
 
         if self.gradient_checkpointing and self.training:
             if use_cache:
@@ -261,19 +213,12 @@ class Qwen2_5_VLAExpert(Qwen2_5_VLTextModel):
 
         if inputs_embeds is None:
             raise ValueError("You must specify exactly inputs_embeds")
-        # torch.jit.trace() doesn't support cache objects in the output
-        if  vlm_key_values is None:
+        if vlm_key_values is None:
             raise ValueError("You must specify vlm_cache")
-
-       
-        
 
         hidden_states = inputs_embeds
 
-        # create position embeddings to be shared across the decoder layers
-        #position_embeddings = self.rotary_emb(hidden_states, position_ids)
-
-        # decoder layers
+        # Decoder layers
         all_hidden_states = () if output_hidden_states else None
         all_self_attns = () if output_attentions else None
 
@@ -300,7 +245,7 @@ class Qwen2_5_VLAExpert(Qwen2_5_VLTextModel):
 
         hidden_states = self.norm(hidden_states)
 
-        # add hidden states from the last decoder layer
+        # Add hidden states from the last decoder layer
         if output_hidden_states:
             all_hidden_states += (hidden_states,)
 
@@ -314,71 +259,62 @@ class Qwen2_5_VLAExpert(Qwen2_5_VLTextModel):
             hidden_states=all_hidden_states,
             attentions=all_self_attns,
         )
-    
 
-
-
-
+# --- 3. Main VLA Class ---
 class VLAWithExpert(nn.Module, PyTorchModelHubMixin):
-
-
 
     _ACTION_TOKEN_MIN = 151665
     _ACTION_TOKEN_MAX = 153712
 
-
     def __init__(self,
-    vlm_model_id="declare-lab/nora-long",
+    vlm_model_id="Qwen/Qwen3-VL-4B-Instruct", # Updated default to Qwen3
     processor_id="declare-lab/nora",
     fast_tokenizer_id="physical-intelligence/fast",
     lm_expert_width_multiplier=0.375,
     lm_expert_num_attention_head=6,
     action_chunk_length=5,
-    action_dim=14):
+    action_dim=14): # Ensure action_dim defaults to 14 for dual-arm
 
         super().__init__()
         self.action_dim = action_dim
         
-        
-        self.vlm  = Qwen2_5_VLForConditionalGeneration.from_pretrained(
+        self.vlm = Qwen3VLForConditionalGeneration.from_pretrained(
             vlm_model_id,
-             torch_dtype=torch.bfloat16,
+            torch_dtype=torch.bfloat16,
             attn_implementation="sdpa",
         )
-        
         
         print("Loading expert model...")
         
         self.lm_expert_config = copy.deepcopy(self.vlm.config.text_config)
 
-       
         self.processor = AutoProcessor.from_pretrained(
                 processor_id, trust_remote_code=True
             )
-        self.fast_tokenizer = fast_tokenizer = AutoProcessor.from_pretrained(
+        self.fast_tokenizer = AutoProcessor.from_pretrained(
             fast_tokenizer_id, trust_remote_code=True
         )
 
+        # Resize Qwen3 embeddings to accommodate custom action tokens mapped by FAST
+        self.vlm.resize_token_embeddings(len(self.processor.tokenizer))
+
         hidden_size = self.lm_expert_config.hidden_size
         
-        self.lm_expert_config.hidden_size = int(hidden_size * lm_expert_width_multiplier)  # hidden_size // 2
+        self.lm_expert_config.hidden_size = int(hidden_size * lm_expert_width_multiplier)  
         self.lm_expert_config.intermediate_size = get_intermediate_size(int(hidden_size * lm_expert_width_multiplier))
-        self.lm_expert_config.num_hidden_layers = self.vlm.config.num_hidden_layers
+        self.lm_expert_config.num_hidden_layers = self.vlm.config.text_config.num_hidden_layers # Fixed path for Qwen3
         self.lm_expert_config.num_attention_heads = lm_expert_num_attention_head
 
-        self.action_expert = Qwen2_5_VLAExpert._from_config(self.lm_expert_config,torch_dtype=torch.bfloat16)
+        self.action_expert = Qwen3VLAExpert._from_config(self.lm_expert_config, torch_dtype=torch.bfloat16)
         self.action_chunk_length = action_chunk_length
             
         self.device = self.vlm.device
-        # Replace the action expert's attention layers
         
+        # Replace the action expert's attention layers
         self._replace_action_expert_attention()
         self.action_expert.embed_tokens = None
        
-
-
-      
-        self.action_in_proj = nn.Linear(action_dim,self.lm_expert_config.hidden_size)
+        self.action_in_proj = nn.Linear(action_dim, self.lm_expert_config.hidden_size)
         self.action_out_proj = nn.Linear(self.lm_expert_config.hidden_size, action_dim)
         self.action_time_mlp_in = nn.Linear(
             self.lm_expert_config.hidden_size * 2, self.lm_expert_config.hidden_size
@@ -397,8 +333,6 @@ class VLAWithExpert(nn.Module, PyTorchModelHubMixin):
         with open(libero_stats, "r") as f:
             self.norm_stats.update(json.load(f))
         
-        
-
     @classmethod
     def from_pretrained(
         cls: Type[T],
@@ -418,7 +352,6 @@ class VLAWithExpert(nn.Module, PyTorchModelHubMixin):
         
         # Determine the path to the weights file
         if os.path.isdir(pretrained_model_name_or_path):
-            
             model_file = os.path.join(pretrained_model_name_or_path, "model.safetensors")
         else:
             # Try to download model.safetensors
@@ -432,17 +365,13 @@ class VLAWithExpert(nn.Module, PyTorchModelHubMixin):
                 local_files_only=local_files_only,
             )
             
-        
         print(f"Loading weights from {model_file}...")
         state_dict = load_file(model_file)
         model.load_state_dict(state_dict, strict=False)
         
         return model
 
-
-  
-
-    def sample_noise(self, shape, device,dtype=torch.float32):
+    def sample_noise(self, shape, device, dtype=torch.float32):
         noise = torch.normal(
             mean=0.0,
             std=1.0,
@@ -451,7 +380,8 @@ class VLAWithExpert(nn.Module, PyTorchModelHubMixin):
             device=device,
         )
         return noise
-    def sample_time(self, bsize, device,dtype=torch.float32):
+
+    def sample_time(self, bsize, device, dtype=torch.float32):
         beta_dist = torch.distributions.Beta(concentration1=1.5, concentration0=1.0)
         time_beta = beta_dist.sample((bsize,)).to(device=device, dtype=dtype)
         time = time_beta * 0.999 + 0.001
@@ -459,17 +389,15 @@ class VLAWithExpert(nn.Module, PyTorchModelHubMixin):
 
     def _replace_action_expert_attention(self):
         """
-        Iterate through  model's layers and replace the default
-        Qwen2_5_VLAttention with our custom Qwen2_5_VLMoTAttention.
+        Iterate through model's layers and replace the default
+        Qwen3VLTextAttention with our custom Qwen3VLMoTAttention.
         """
         for i, layer in enumerate(self.action_expert.layers):
-            layer.self_attn = Qwen2_5_VLMoTAttention(
+            layer.self_attn = Qwen3VLMoTAttention(
                 config=self.action_expert.config, 
                 layer_idx=i
             ).to(self.action_expert.dtype)
             layer.self_attn.to(self.action_expert.device)
-
-    
 
     def denoise_step(
         self,
@@ -481,19 +409,13 @@ class VLAWithExpert(nn.Module, PyTorchModelHubMixin):
         Applies one denoising step to the noisy action `x_t` at a given `timestep`,
         conditioned on the VLM's output cache.
 
-        This function is derived from the main `forward` pass, encapsulating the
-        logic for a single step in the diffusion sampling process.
-
         Args:
             x_t (torch.Tensor): The noisy action tensor from the previous step.
                                 Shape: (batch_size, action_chunk_length, action_dim).
             timestep (torch.Tensor): The current timestep for each sample in the batch.
                                     Shape: (batch_size,).
-            vlm_kv_cache (tuple): The pre-computed key-value cache from the VLM,
-                                used as conditioning.
-            vlm_pad_mask (torch.Tensor): The padding mask for the VLM inputs, required
-                                        to build the attention mask.
-                                        Shape: (batch_size, vlm_seq_len).
+            vlm_kv_cache (tuple): The pre-computed key-value cache from the VLM.
+            full_2d_attn_mask (torch.Tensor): The 2D attention mask.
 
         Returns:
             torch.Tensor: The predicted velocity 
@@ -501,12 +423,10 @@ class VLAWithExpert(nn.Module, PyTorchModelHubMixin):
         """
         device = x_t.device
 
-       
         x_t = x_t.to(dtype=self.vlm.dtype)
 
         action_input_embeds = self.action_in_proj(x_t)
 
-       
         time_emb = create_sinusoidal_pos_embedding(
             timestep,
             self.lm_expert_config.hidden_size,
@@ -518,23 +438,16 @@ class VLAWithExpert(nn.Module, PyTorchModelHubMixin):
        
         time_emb = time_emb[:, None, :].expand_as(action_input_embeds)
 
-        
         action_time_emb = torch.cat([action_input_embeds, time_emb], dim=2)
         action_time_emb = self.action_time_mlp_in(action_time_emb)
         action_time_emb = F.silu(action_time_emb)  
         action_time_emb = self.action_time_mlp_out(action_time_emb)
 
-      
-        
-        
-       
         # It can attend to the full VLM context and the action sequence.
         expert_attention_mask = full_2d_attn_mask[:, -self.action_chunk_length:, :]
 
-        
         position_ids = torch.arange(self.action_chunk_length, device=device)
 
-       
         expert_output = self.action_expert(
             inputs_embeds=action_time_emb,
             expert_attention_mask=expert_attention_mask.unsqueeze(1).bool(), # Add head dim
@@ -543,23 +456,16 @@ class VLAWithExpert(nn.Module, PyTorchModelHubMixin):
             use_cache=True, # As in the original forward pass
         )
 
-       
         velocity = self.action_out_proj(expert_output.last_hidden_state)
 
         return velocity
 
     @torch.no_grad()
-    def sample_discrete_actions(self, image,instruction: dict):
-
-
-        
-        
+    def sample_discrete_actions(self, image, instruction: dict):
         if not isinstance(image, PIL.Image.Image):
             image = PIL.Image.fromarray(image)
 
-
-        image =  resize_image(image) ## IMPORTANT. ENSURE IMAGE RESIZING METHOD IS CONSISTENT WITH PRETRAINIGN 
-               
+        # Removed forced resizing; Qwen3 handles dynamic image patches better.
         
         messages = [
             {
@@ -568,22 +474,19 @@ class VLAWithExpert(nn.Module, PyTorchModelHubMixin):
                     {
                         "type": "image",
                         "image": image,
-                        "resized_height": 224,
-                        "resized_width": 224,
                     },
                     {"type": "text", "text": instruction},
                 ],
             }
         ]
+        
         # Apply chat template to get the text input for the model
         text = self.processor.apply_chat_template(
             messages, tokenize=False, add_generation_prompt=True
         )
-
               
         image_inputs, video_inputs = process_vision_info(messages)
 
-        
         inputs = self.processor(
             text=[text],
             images=image_inputs,
@@ -593,12 +496,8 @@ class VLAWithExpert(nn.Module, PyTorchModelHubMixin):
         )
         generated_ids = self.model.generate(**inputs)
 
-    
-
         # --- Extract and Decode Action ---
         # Find the indices of tokens within the action token range
-       
-        
         start_idx = (self._ACTION_TOKEN_MIN <= generated_ids[0]) & (generated_ids[0] <= self._ACTION_TOKEN_MAX)
         start_idx = torch.where(start_idx)[0]
 
@@ -607,45 +506,29 @@ class VLAWithExpert(nn.Module, PyTorchModelHubMixin):
         else:
             start_index = None  # or -1 to indicate not found
 
-
-        # Extract the first action token ID
-
         # Decode the action token using the fast tokenizer
-        # The token ID needs to be map back to the range expected by the fast tokenizer decoder
-
-        
-       
+        # The token ID needs to be mapped back to the range expected by the fast tokenizer decoder
         output_action = self.fast_tokenizer.decode([generated_ids[0][start_idx] - self._ACTION_TOKEN_MIN])
         return output_action
        
     @torch.no_grad()
-    def sample_actions(self, image,instruction: dict,num_steps:int = 10):
+    def sample_actions(self, image, instruction: dict, num_steps:int = 10):
         """
         Adapted from pi0 inference from lerobot repository.
 
         Args:
-
             image: PIL.Image
             instruction: Instruction to the VLA
             num_steps: Flow matching steps to sample from. We kept it as 10.
             
-
         Returns:
             normalized_action: np.ndarray
-                   
         """
-
-        ## Didnt test for batch size >1
-        
         device = self.vlm.device
         
         if not isinstance(image, PIL.Image.Image):
             image = PIL.Image.fromarray(image)
 
-
-        image =  resize_image(image) ## IMPORTANT. ENSURE IMAGE RESIZING METHOD IS CONSISTENT WITH PRETRAINIGN 
-               
-        
         messages = [
             {
                 "role": "user",
@@ -653,8 +536,6 @@ class VLAWithExpert(nn.Module, PyTorchModelHubMixin):
                     {
                         "type": "image",
                         "image": image,
-                        "resized_height": 224,
-                        "resized_width": 224,
                     },
                     {"type": "text", "text": instruction},
                 ],
@@ -665,10 +546,8 @@ class VLAWithExpert(nn.Module, PyTorchModelHubMixin):
             messages, tokenize=False, add_generation_prompt=True
         )
 
-              
         image_inputs, video_inputs = process_vision_info(messages)
 
-        
         inputs = self.processor(
             text=[text],
             images=image_inputs,
@@ -677,66 +556,46 @@ class VLAWithExpert(nn.Module, PyTorchModelHubMixin):
             return_tensors="pt",
         )
         
-       
-       
         inputs = {k: v.to(device) for k, v in inputs.items()}
 
-         
-    
-       
         bsz = inputs['input_ids'].shape[0]
-       
-
-        
 
         vlm_outputs = self.vlm(**inputs)
         vlm_kv_cache = vlm_outputs.past_key_values
        
         vlm_pad_mask = inputs['attention_mask'].clone()
 
-   
-
         actions_shape = (bsz, self.action_chunk_length, self.action_dim)
         x_t = self.sample_noise(actions_shape, device=device)
 
-
-       
         dt = -1.0 / num_steps
         
         time = torch.tensor(1.0, dtype=self.vlm.dtype, device=device)
 
-        
         action_pad_mask = torch.ones(bsz, self.action_chunk_length, device=device).bool()
-        
-       
         action_attn_mask = torch.zeros(bsz, self.action_chunk_length, device=device).bool()
 
-        
         concat_pad_mask = torch.cat([vlm_pad_mask, action_pad_mask], dim=1)
         concat_attn_mask = torch.cat([vlm_pad_mask, action_attn_mask], dim=1)
 
-       
         full_2d_attn_mask = make_att_2d_masks(concat_pad_mask, concat_attn_mask)
         while time >= -dt / 2: 
             with torch.no_grad():
                 # Expand the current time to match the batch size.
                 expanded_time = time.expand(bsz)
 
-                
                 v_t = self.denoise_step(
                     x_t=x_t,
                     timestep=expanded_time,
                     vlm_kv_cache=vlm_kv_cache,
                     full_2d_attn_mask=full_2d_attn_mask,
                 )
-
                 
                 x_t += dt * v_t
                 time += dt
 
-       
-        normalized_action = x_t.cpu().float().numpy() ## (1,action_chunk_length, action_dim)
-        ## Return normalized action instead because some people might want to perform unnormalization on their own(eg lerobot unomralizer)
+        normalized_action = x_t.cpu().float().numpy() # (1, action_chunk_length, action_dim)
+        # Return normalized action because some users might perform unnormalization on their own (e.g. lerobot unnormalizer)
         return normalized_action
         
     def unnormalize_action(self, normalized_action: np.ndarray, unnorm_key: str, gripper_dims: list = None) -> np.ndarray:
@@ -746,7 +605,7 @@ class VLAWithExpert(nn.Module, PyTorchModelHubMixin):
             normalized_action: Normalized action array
             unnorm_key: Key for normalization statistics
             gripper_dims: List of dimension indices for grippers (absolute values, no unnorm).
-                         Default is [6, 13] for bimanual (14 DOF) or [6] for single arm (7 DOF).
+                          Default is [6, 13] for bimanual (14 DOF) or [6] for single arm (7 DOF).
         """
         action_stats = self._get_action_stats(unnorm_key)
         action_high, action_low = np.array(action_stats["q99"]), np.array(action_stats["q01"])
@@ -768,6 +627,7 @@ class VLAWithExpert(nn.Module, PyTorchModelHubMixin):
             normalized_action,
         )
         return actions
+        
     def _get_action_stats(self, unnorm_key: str) -> Dict[str, Any]:
         if unnorm_key not in self.norm_stats:
             raise KeyError(
@@ -775,14 +635,11 @@ class VLAWithExpert(nn.Module, PyTorchModelHubMixin):
                 f"Please choose from: {list(self.norm_stats.keys())}"
             )
         return self.norm_stats[unnorm_key]["action"]
-    def forward(self,vlm_inputs, actions,alpha=10.0,do_dpo=False):
+        
+    def forward(self, vlm_inputs, actions, alpha=10.0, do_dpo=False):
         """
-        
+        Forward pass for the VLA model, handling both standard training and DPO (Direct Preference Optimization).
         """
-        
-            
-        
-        
         device = self.vlm.device
         vlm_outputs = self.vlm(
                 **vlm_inputs,
@@ -790,30 +647,23 @@ class VLAWithExpert(nn.Module, PyTorchModelHubMixin):
             )
         vlm_kv_cache = vlm_outputs.past_key_values
 
-        ## Construct attention mask for the action expert.
-        ## The action expert should be able to attend to the VLM inputs, its own actions BUT NOT FAST TOKENS . ( Prefix + bidirectional attention)
-
+        # Construct attention mask for the action expert.
+        # The action expert should be able to attend to the VLM inputs and its own actions, BUT NOT FAST TOKENS.
+        # (Prefix + bidirectional attention)
         bsz = vlm_inputs['input_ids'].shape[0]
         vlm_pad_mask = vlm_inputs['expert_attention'].clone()
         vlm_attn_mask = vlm_inputs['attention_mask'].clone()
 
-        
-        
         actions = actions.to(self.vlm.dtype)
         noise = self.sample_noise(actions.shape, actions.device)
 
-        
-        time = self.sample_time(actions.shape[0], actions.device,dtype=actions.dtype)
-        
-        
-
+        time = self.sample_time(actions.shape[0], actions.device, dtype=actions.dtype)
         time_expanded = time[:, None, None]
-        
 
         x_t = time_expanded * noise + (1 - time_expanded) * actions
         u_t = noise - actions
        
-        action_input_embeds = self.action_in_proj(x_t) ## Embed noisy action
+        action_input_embeds = self.action_in_proj(x_t) # Embed noisy action
         
         time_emb = create_sinusoidal_pos_embedding(
             time,
@@ -824,34 +674,30 @@ class VLAWithExpert(nn.Module, PyTorchModelHubMixin):
         )
 
         time_emb = time_emb.type(dtype=actions.dtype)
-
         time_emb = time_emb[:, None, :].expand_as(action_input_embeds)
 
-        
-        action_time_emb = torch.cat([action_input_embeds, time_emb], dim=2) ## concat on the hidden size dim
+        action_time_emb = torch.cat([action_input_embeds, time_emb], dim=2) # Concat on the hidden size dim
 
-        action_time_emb = self.action_time_mlp_in(action_time_emb) ## simple linear layer to project back to hidden size dim
+        action_time_emb = self.action_time_mlp_in(action_time_emb) # Simple linear layer to project back to hidden size dim
         action_time_emb = F.silu(action_time_emb)  # swish == silu
-        action_time_emb = self.action_time_mlp_out(action_time_emb) ## 
+        action_time_emb = self.action_time_mlp_out(action_time_emb) 
         
-        ## If you want to train with state, it is possible to initialize a new state projection layer and fuse with the action_time_emb here. Note that in pretraining, we dont use state
+        # If you want to train with state, it is possible to initialize a new state projection layer 
+        # and fuse with the action_time_emb here. Note that in pretraining, we don't use state.
 
-        
+        action_pad_mask = torch.ones(bsz, self.action_chunk_length, device=device).bool()
+        action_attn_mask = torch.zeros(bsz, self.action_chunk_length, device=device).bool()
 
-        action_pad_mask = torch.ones(bsz,self.action_chunk_length,device=device).bool()
-        action_attn_mask = torch.zeros(bsz,self.action_chunk_length,device=device).bool()
+        concat_action_mask = torch.cat([vlm_pad_mask, action_pad_mask], dim=1)
+        concat_attn_mask = torch.cat([vlm_attn_mask, action_attn_mask], dim=1)
 
-        concat_action_mask = torch.cat([vlm_pad_mask,action_pad_mask],dim=1)
-        concat_attn_mask = torch.cat([vlm_attn_mask,action_attn_mask],dim=1)
-
-        attn = make_att_2d_masks(concat_action_mask,concat_attn_mask)
+        attn = make_att_2d_masks(concat_action_mask, concat_attn_mask)
         expert_attention_mask = attn[:, -self.action_chunk_length:, :]
         
-        
-        position_ids = torch.arange(self.action_chunk_length,device=device)
+        position_ids = torch.arange(self.action_chunk_length, device=device)
 
         if do_dpo:
-            action_time_emb_w,action_time_emb_l = action_time_emb.chunk(2,dim=0)
+            action_time_emb_w, action_time_emb_l = action_time_emb.chunk(2, dim=0)
 
             expert_output_w = self.action_expert(inputs_embeds=action_time_emb_w,
                                     expert_attention_mask=expert_attention_mask.unsqueeze(1).bool(),
@@ -868,7 +714,7 @@ class VLAWithExpert(nn.Module, PyTorchModelHubMixin):
             action_out_w = self.action_out_proj(expert_output_w.last_hidden_state.to(torch.float32))
             action_out_l = self.action_out_proj(expert_output_l.last_hidden_state.to(torch.float32))
 
-            u_t_w,u_t_l = u_t.chunk(2,dim=0)
+            u_t_w, u_t_l = u_t.chunk(2, dim=0)
 
             expert_loss_w = F.mse_loss(action_out_w, u_t_w, reduction='none')
             expert_loss_l = F.mse_loss(action_out_l, u_t_l, reduction='none')
@@ -879,7 +725,6 @@ class VLAWithExpert(nn.Module, PyTorchModelHubMixin):
             model_diff = expert_loss_w - expert_loss_l
 
             with torch.no_grad():
-                
                 ref_expert_output_w = self.ref_action_expert(inputs_embeds=action_time_emb_w,
                                         expert_attention_mask=expert_attention_mask.unsqueeze(1).bool(),
                                         position_ids= position_ids,
@@ -913,14 +758,13 @@ class VLAWithExpert(nn.Module, PyTorchModelHubMixin):
                 inside_term > 0
             ).sum().float() / inside_term.size(0)
             
-            print("inside term",inside_term)
-            print(inside_term>0/inside_term.size(0))
+            print("inside term", inside_term)
+            print(inside_term > 0 / inside_term.size(0))
 
             dpo_loss = -1 * F.logsigmoid(inside_term).mean() 
             
-            #loss = dpo_loss
             loss = dpo_loss 
-            return {'implicit_acc':implicit_acc,'dpo_loss': dpo_loss,'combined_loss':loss,'vlm_loss':vlm_outputs.loss}
+            return {'implicit_acc': implicit_acc, 'dpo_loss': dpo_loss, 'combined_loss': loss, 'vlm_loss': vlm_outputs.loss}
         
         else:
 
@@ -929,9 +773,9 @@ class VLAWithExpert(nn.Module, PyTorchModelHubMixin):
                                         position_ids= position_ids,
                                         vlm_key_values=vlm_kv_cache, 
                                         use_cache=True)
-            action_out = self.action_out_proj(expert_output.last_hidden_state.to(torch.float32)) ## upcast to flaot32 following openpi
-            expert_loss = alpha*F.mse_loss(action_out, u_t, reduction='mean')
+            action_out = self.action_out_proj(expert_output.last_hidden_state.to(torch.float32)) # upcast to float32 following openpi
+            expert_loss = alpha * F.mse_loss(action_out, u_t, reduction='mean')
             
-            loss = expert_loss+ vlm_outputs.loss
+            loss = expert_loss + vlm_outputs.loss
         
-        return {'expert_loss': expert_loss,'combined_loss':loss,'vlm_loss':vlm_outputs.loss}
+        return {'expert_loss': expert_loss, 'combined_loss': loss, 'vlm_loss': vlm_outputs.loss}

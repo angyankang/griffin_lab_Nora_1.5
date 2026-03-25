@@ -32,16 +32,16 @@ set_seed(42)
 class TrainingConfig:
     def __init__(
         self,
-        per_device_batch_size: int = 1,   ##修改
+        per_device_batch_size: int = 24,
         learning_rate: float = 8e-5,
-        gradient_accumulation_steps: int = 24,   #修改
+        gradient_accumulation_steps: int = 1,
         num_warmup_steps: int = 1000,
         max_train_steps: int = 10000,
         output_dir: str = './checkpoints',
         resume_from_checkpoint: str = '',
-        load_model_weights: Optional[str] = None, # 如果有 Qwen3 预训练权重，填在这里
+        load_model_weights: Optional[str] = None, # Provide the path to Qwen3 pretrained weights here, if available.
         vlm_model_id: str = "Qwen/Qwen3-VL-4B-Instruct", 
-        processor_id: str = "declare-lab/nora", # 需要确认该 processor 是否已升级支持 Qwen3
+        processor_id: str = "declare-lab/nora", 
         lerobot_dataset_repo_id: str | None = None,
         lerobot_dataset_root: str = "C:/Users/yankang.ang/Downloads/sample_dataset_lerobot_head_only/agibotworld",
         wandb_project_name: str = "Nora-Qwen3-Lerobot",
@@ -140,7 +140,7 @@ class NoraPolicyProcessorStep(lerobot.processor.ProcessorStep):
         self.fast_tokenizer = AutoProcessor.from_pretrained(
             "physical-intelligence/fast", trust_remote_code=True
         )
-        # ⚠️ 修改 1：使用 Qwen3 的 processor 处理图像和文本
+        # ⚠️ Update 1: Process image and text using Qwen3 processor.
         self.transformer_processor = AutoProcessor.from_pretrained(self.config.vlm_model_id) 
         self.transformer_processor.tokenizer.padding_side = 'left'
 
@@ -165,7 +165,7 @@ class NoraPolicyProcessorStep(lerobot.processor.ProcessorStep):
                     "role": "user",
                     "content": [
                         *(
-                            # ⚠️ 修改 2：移除强行 resize 的硬编码，让 Qwen3 处理器自己决定分辨率
+                            # ⚠️ Update 2：Remove the hardcoded resize to allow the Qwen3 processor to handle the resolution itself.
                             {"type": "image", "image": img}
                             for img in imgs
                         ),
@@ -186,7 +186,7 @@ class NoraPolicyProcessorStep(lerobot.processor.ProcessorStep):
             messages, tokenize=False, add_generation_prompt=False
         )
         
-        # ⚠️ 修改 3：确保 process_vision_info 的调用兼容
+        # ⚠️ Update 3：Ensure the process_vision_info call is compatible.
         image_inputs, video_inputs = process_vision_info(messages)
         batch_input = self.transformer_processor(
             text=text,
@@ -196,9 +196,6 @@ class NoraPolicyProcessorStep(lerobot.processor.ProcessorStep):
             return_tensors="pt",
         )
 
-        # ⚠️ 修改 4：由于我们换成了 Qwen3 的 Tokenizer，必须确保 action token 的 ID 是准确的。
-        # 如果之前在 modelling_expert.py 扩充了词表，新 token 的范围可能会变。
-        # 暂时保持你之前的逻辑，但如果你发现 labels 都是 -100，这里就需要查一下确切的 ID。
         action_token_min = 151665
         action_token_max = 153712
         labels = batch_input['input_ids'].clone()
@@ -235,17 +232,14 @@ def make_policy_processor(
         'ACTION': NormalizationMode.MIN_MAX,
     }
 
-    # 修复：匹配 Agibot 数据集中的复数 states 键名
     def _get_agibot_ref_state(transition):
         obs = transition['observation']
         
-        # 精准匹配你报错信息里的键名
         if 'observation.states.joint.position' in obs:
             state = obs['observation.states.joint.position']
         else:
             raise KeyError(f"Missing state key! Available observation keys are: {list(obs.keys())}")
         
-        # 按照双臂 (7 DoF) + 夹爪的格式进行拼接
         return torch.cat(
             [
                 state[:, :7],
@@ -280,11 +274,9 @@ def make_policy_processor(
 def load_model_and_processor(config: TrainingConfig, accelerator: Accelerator):
     """Load the model with Qwen3 adaptation."""
     if config.load_model_weights:
-        # 如果你已经有一个基于 Qwen3 训练过的 VLAWithExpert 权重
         model = VLAWithExpert.from_pretrained(config.load_model_weights)
         accelerator.print(f"Loaded custom weights from {config.load_model_weights}.")
     else:
-        # 如果是从头初始化专家模型（VLM 层使用 Qwen3 权重）
         accelerator.print(f"Initializing VLAWithExpert with VLM backbone: {config.vlm_model_id}...")
         model = VLAWithExpert(
             vlm_model_id=config.vlm_model_id,
@@ -317,7 +309,7 @@ def train(config: TrainingConfig):
         batch_size=config.per_device_batch_size,
         collate_fn=lambda examples: policy_preprocessor(default_collate(examples)),
         pin_memory=True,
-        num_workers=0,    ##修改
+        num_workers=32, 
         shuffle=True,
     )
 
@@ -368,7 +360,6 @@ def train(config: TrainingConfig):
                 loss = output['combined_loss']
                 accelerator.backward(loss)
 
-                # 同步梯度的判断仅用于裁剪梯度和更新步数记录
                 if accelerator.sync_gradients:
                     if config.gradient_clipping is not None:
                         accelerator.clip_grad_norm_(model.parameters(), config.gradient_clipping)
@@ -376,7 +367,6 @@ def train(config: TrainingConfig):
                     progress_bar.update(1)
                     completed_steps += 1
                     
-                    # 移入 step 内部，确保按有效优化步数进行 Log
                     if completed_steps % config.logging_frequency == 0 and accelerator.is_main_process:
                         total_norm = 0.0
                         for p in model.parameters():
@@ -396,7 +386,6 @@ def train(config: TrainingConfig):
                         }
                         wandb.log(result, step=completed_steps)
 
-                # 这两行必须在 if sync_gradients 之外，但在 accumulate(model) 之内
                 optimizer.step()
                 lr_scheduler.step()
 

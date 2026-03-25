@@ -27,19 +27,21 @@ from huggingface_hub import hf_hub_download, PyTorchModelHubMixin
 from transformers.modeling_outputs import BaseModelOutputWithPast
 from safetensors.torch import load_file
 
+import tensorflow as tf
+import dlimp as dl
 import PIL.Image as Image
 
 T = TypeVar("T", bound="VLAWithExpert")
 
 
 def resize_image(image1):
-    # 确保输入是 PIL Image 格式
-    if not isinstance(image1, PIL.Image.Image):
-        image1 = PIL.Image.fromarray(np.asarray(image1))
-    
-    # 使用 BILINEAR 双线性插值，这与 TF 的默认 resize 行为最接近
-    image1 = image1.resize((224, 224), resample=PIL.Image.BILINEAR)
-    
+    # np.asarray
+    # image1 = tf.cast(image1*255, dtype=tf.uint8)
+    # image1 = image1.transpose(1,2,0)
+    image1 = np.asarray(image1)
+    image1 = dl.transforms.resize_image(image1, size=(224, 224))
+
+    image1 = Image.fromarray(image1.numpy())
     return image1
 
 
@@ -301,7 +303,7 @@ class VLAWithExpert(nn.Module, PyTorchModelHubMixin):
         )
 
         # ==========================================================
-        # ⚠️ 核心修复：根据 Nora processor 的词表大小，扩充 Qwen3 的 Embedding 矩阵
+        # ⚠️ Key Fixup：Resize Qwen3's token embeddings to match the Nora processor's vocabulary size.
         self.vlm.resize_token_embeddings(len(self.processor.tokenizer))
         # ==========================================================
 
